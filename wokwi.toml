@@ -1,0 +1,5 @@
+[wokwi]
+version = 1
+firmware = 'build/sensor_estacionamento.ino.hex'
+elf = 'build/sensor_estacionamento.ino.elf'
+rfc2217ServerPort = 4000

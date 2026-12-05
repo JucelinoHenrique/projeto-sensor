@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Painel do sensor de estacionamento</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    display: flex; flex-direction: column;
+    background: #6b7280; color: #111827;
+    transition: background-color .25s ease;
+  }
+  body.seguro  { background: #16a34a; color: #052e16; }
+  body.alerta  { background: #facc15; color: #422006; }
+  body.cuidado { background: #dc2626; color: #fff; }
+  body.sem-sinal { background: #6b7280; color: #f9fafb; }
+
+  main {
+    flex: 1; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; text-align: center; gap: 1rem;
+    padding: 2rem;
+  }
+  #estado { font-size: clamp(3rem, 14vw, 12rem); font-weight: 800; letter-spacing: .02em; line-height: 1; }
+  #distancia { font-size: clamp(1.5rem, 5vw, 3.5rem); font-weight: 500; opacity: .85; }
+  #mensagem { font-size: 1.1rem; opacity: .85; max-width: 40rem; }
+
+  body.cuidado #estado { animation: pulsar .6s ease-in-out infinite alternate; }
+  @keyframes pulsar { from { opacity: 1; } to { opacity: .55; } }
+
+  footer {
+    display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; justify-content: center;
+    padding: 1rem; background: rgba(0,0,0,.18);
+  }
+  button {
+    font: inherit; font-size: 1rem; padding: .6rem 1.1rem; border-radius: .5rem;
+    border: 0; cursor: pointer; background: rgba(255,255,255,.9); color: #111827;
+  }
+  button:hover { background: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  label { display: flex; align-items: center; gap: .5rem; font-size: .95rem; color: inherit; }
+  #demo-slider { width: 12rem; }
+  #status-conexao { font-size: .9rem; opacity: .9; }
+</style>
+</head>
+<body class="sem-sinal">
+  <main>
+    <div id="estado">SEM SINAL</div>
+    <div id="distancia">— cm</div>
+    <p id="mensagem">Conecte o Arduino pelo USB e clique em "Conectar Arduino".</p>
+  </main>
+
+  <footer>
+    <button id="btn-conectar">Conectar Arduino</button>
+    <button id="btn-simulador">Conectar simulador (Wokwi)</button>
+    <button id="btn-desconectar" disabled>Desconectar</button>
+    <button id="btn-tela-cheia">Tela cheia</button>
+    <label><input type="checkbox" id="demo-ativo"> Modo demonstração</label>
+    <label id="demo-controle" hidden>
+      <input type="range" id="demo-slider" min="0" max="200" value="150">
+      <span id="demo-valor">150 cm</span>
+    </label>
+    <span id="status-conexao">Desconectado</span>
+  </footer>
+
+<script>
+  // Mesmos limites do código do Arduino (usados só no modo demonstração)
+  const LIMITE_PERTO = 50;
+  const LIMITE_MEDIO = 100;
+  const TEMPO_SEM_SINAL_MS = 2000;
+
+  const ESTADOS = {
+    SEGURO:  { classe: 'seguro',  texto: 'SEGURO' },
+    ALERTA:  { classe: 'alerta',  texto: 'ALERTA' },
+    CUIDADO: { classe: 'cuidado', texto: 'CUIDADO' },
+  };
+
+  const elEstado = document.getElementById('estado');
+  const elDistancia = document.getElementById('distancia');
+  const elMensagem = document.getElementById('mensagem');
+  const elStatus = document.getElementById('status-conexao');
+  const btnConectar = document.getElementById('btn-conectar');
+  const btnDesconectar = document.getElementById('btn-desconectar');
+  const btnTelaCheia = document.getElementById('btn-tela-cheia');
+  const chkDemo = document.getElementById('demo-ativo');
+  const demoControle = document.getElementById('demo-controle');
+  const demoSlider = document.getElementById('demo-slider');
+  const demoValor = document.getElementById('demo-valor');
+
+  let porta = null;
+  let leitor = null;
+  let ultimoDado = 0;
+
+  function mostrar(estado, distancia) {
+    const info = ESTADOS[estado];
+    if (!info) return;
+    document.body.className = info.classe;
+    elEstado.textContent = info.texto;
+    elDistancia.textContent = (distancia === 0) ? 'Nada detectado' : distancia + ' cm';
+    elMensagem.textContent = '';
+    ultimoDado = Date.now();
+  }
+
+  function mostrarSemSinal(msg) {
+    document.body.className = 'sem-sinal';
+    elEstado.textContent = 'SEM SINAL';
+    elDistancia.textContent = '— cm';
+    elMensagem.textContent = msg;
+  }
+
+  // Linha esperada do Arduino: "SEGURO;120", "ALERTA;75", "CUIDADO;30"
+  function processarLinha(linha) {
+    const partes = linha.split(';');
+    if (partes.length !== 2) return;
+    const estado = partes[0].trim().toUpperCase();
+    const distancia = parseInt(partes[1], 10);
+    if (ESTADOS[estado] && !isNaN(distancia)) mostrar(estado, distancia);
+  }
+
+  async function conectar() {
+    if (!('serial' in navigator)) {
+      mostrarSemSinal('Este navegador não suporta Web Serial. Use o Google Chrome ou o Microsoft Edge no computador.');
+      return;
+    }
+    try {
+      porta = await navigator.serial.requestPort();
+      await porta.open({ baudRate: 9600 });
+    } catch (e) {
+      porta = null;
+      elStatus.textContent = 'Não conectado';
+      if (e.name !== 'NotFoundError') {
+        mostrarSemSinal('Não foi possível abrir a porta. Feche o Monitor Serial da IDE do Arduino e tente de novo.');
+      }
+      return;
+    }
+
+    chkDemo.checked = false;
+    demoControle.hidden = true;
+    btnConectar.disabled = true;
+    btnDesconectar.disabled = false;
+    elStatus.textContent = 'Conectado';
+    mostrarSemSinal('Conectado. Aguardando dados do Arduino…');
+    ler();
+  }
+
+  async function ler() {
+    const decodificador = new TextDecoderStream();
+    const fechado = porta.readable.pipeTo(decodificador.writable).catch(() => {});
+    leitor = decodificador.readable.getReader();
+    let buffer = '';
+    try {
+      while (true) {
+        const { value, done } = await leitor.read();
+        if (done) break;
+        buffer += value;
+        const linhas = buffer.split('\n');
+        buffer = linhas.pop();
+        linhas.forEach(l => processarLinha(l.trim()));
+      }
+    } catch (e) {
+      mostrarSemSinal('A conexão com o Arduino caiu. Verifique o cabo USB.');
+    } finally {
+      leitor.releaseLock();
+      await fechado;
+    }
+  }
+
+  async function desconectar() {
+    try {
+      if (leitor) await leitor.cancel();
+      if (porta) await porta.close();
+    } catch (e) {}
+    porta = null;
+    leitor = null;
+    btnConectar.disabled = false;
+    btnDesconectar.disabled = true;
+    elStatus.textContent = 'Desconectado';
+    mostrarSemSinal('Desconectado.');
+  }
+
+  // Se parar de chegar dado por 2 s, volta para "sem sinal"
+  setInterval(() => {
+    if ((porta || ws) && !chkDemo.checked && ultimoDado && Date.now() - ultimoDado > TEMPO_SEM_SINAL_MS) {
+      mostrarSemSinal('Nenhum dado recebido nos últimos segundos. O Arduino está enviando pela Serial?');
+      ultimoDado = 0;
+    }
+  }, 500);
+
+  // Modo demonstração: simula a distância com o controle deslizante
+  function atualizarDemo() {
+    const d = parseInt(demoSlider.value, 10);
+    demoValor.textContent = d + ' cm';
+    let estado;
+    if (d === 0 || d > LIMITE_MEDIO) estado = 'SEGURO';
+    else if (d > LIMITE_PERTO) estado = 'ALERTA';
+    else estado = 'CUIDADO';
+    mostrar(estado, d);
+  }
+
+  chkDemo.addEventListener('change', () => {
+    demoControle.hidden = !chkDemo.checked;
+    if (chkDemo.checked) atualizarDemo();
+    else mostrarSemSinal(porta ? 'Conectado. Aguardando dados do Arduino…' : 'Conecte o Arduino pelo USB e clique em "Conectar Arduino".');
+  });
+  demoSlider.addEventListener('input', atualizarDemo);
+
+  // Conexão com o simulador Wokwi via ponte.py (WebSocket)
+  let ws = null;
+
+  function conectarSimulador() {
+    if (ws) ws.close();
+    ws = new WebSocket('ws://localhost:8765');
+
+    ws.onopen = () => {
+      chkDemo.checked = false;
+      demoControle.hidden = true;
+      elStatus.textContent = 'Conectado ao simulador';
+      mostrarSemSinal('Conectado. Aguardando dados do simulador…');
+    };
+    ws.onmessage = (evento) => processarLinha(evento.data.trim());
+    ws.onclose = () => {
+      ws = null;
+      elStatus.textContent = 'Simulador desconectado';
+      mostrarSemSinal('Sem conexão com a ponte. O ponte.py está rodando?');
+    };
+  }
+
+  document.getElementById('btn-simulador').addEventListener('click', conectarSimulador);
+  btnConectar.addEventListener('click', conectar);
+  btnDesconectar.addEventListener('click', desconectar);
+  btnTelaCheia.addEventListener('click', () => {
+    if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {});
+    else document.exitFullscreen();
+  });
+
+  if ('serial' in navigator) {
+    navigator.serial.addEventListener('disconnect', () => { if (porta) desconectar(); });
+  } else {
+    mostrarSemSinal('Este navegador não suporta Web Serial. Use o Google Chrome ou o Microsoft Edge no computador. O modo demonstração funciona mesmo assim.');
+  }
+</script>
+</body>
+</html>
